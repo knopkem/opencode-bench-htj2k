@@ -6,6 +6,14 @@ codec** for lossless encode and decode throughput.
 [View the community leaderboard](https://knopkem.github.io/opencode-bench-htj2k/) ·
 [Submit a result](https://github.com/knopkem/opencode-bench-htj2k/issues/new?template=benchmark-result.yml)
 
+## Related benchmarks
+
+The OpenCode Bench suite has three difficulty tiers:
+
+- **[opencode-bench](https://github.com/knopkem/opencode-bench)** — **lite**: build a browser app from a starter project.
+- **[opencode-bench-plusplus](https://github.com/knopkem/opencode-bench-plusplus)** — **medium**: make a Go object store durable and protocol-correct.
+- **[opencode-bench-htj2k](https://github.com/knopkem/opencode-bench-htj2k)** (this repo) — **hard**: optimise a pure-Rust HTJ2K codec for lossless encode/decode throughput.
+
 HTJ2K (JPEG 2000 Part 15) is the high-throughput block-coding mode used by
 DICOM transfer syntax `1.2.840.10008.1.2.4.201`. The seed is a pure-Rust port of
 [OpenJPH](https://github.com/aous72/OpenJPH). It is correct, but there is
