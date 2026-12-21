@@ -5,6 +5,7 @@ import io
 import json
 import socket
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,6 +27,25 @@ class OriginHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length)
         self.server.requests.append((self.command, self.path, body, dict(self.headers)))
+        delay = getattr(self.server, "header_delay", 0)
+        if delay:
+            time.sleep(delay)
+        if self.path == "/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            first = b"data: first\n\n"
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(first), first))
+            self.wfile.flush()
+            self.server.stream_release.wait(timeout=4)
+            second = b"data: [DONE]\n\n"
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(second), second))
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+            self.close_connection = True
+            return
         response_body = b"" if self.command == "HEAD" else self.command.encode() + b":" + body
         self.send_response(200)
         self.send_header("Content-Length", str(len(response_body)))
@@ -211,6 +231,40 @@ class ProxyTests(unittest.TestCase):
         self.assertTrue(tunneled.endswith(b"GET:"))
         self.assertEqual(self.origin.server.requests[-1][1], "/through-tunnel")
         self.assertEqual(json.loads(output.getvalue())["event"], "allow")
+
+    def test_streaming_response_is_relayed_before_upstream_finishes(self):
+        self.origin.server.stream_release = threading.Event()
+        connection = http.client.HTTPConnection("127.0.0.1", self.proxy.port, timeout=5)
+        try:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                connection.request("GET", f"http://127.0.0.1:{self.origin.port}/stream")
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                first = b"data: first\n\n"
+                started = time.monotonic()
+                self.assertEqual(response.read(len(first)), first)
+                elapsed = time.monotonic() - started
+                self.origin.server.stream_release.set()
+                self.assertLess(elapsed, 2.0, "first chunk was buffered until upstream finished")
+                self.assertIn(b"[DONE]", response.read())
+        finally:
+            self.origin.server.stream_release.set()
+            connection.close()
+
+    def test_slow_response_headers_survive_the_connect_timeout(self):
+        self.origin.server.header_delay = 0.8
+        old_timeout = egress_proxy.CONNECT_TIMEOUT
+        egress_proxy.CONNECT_TIMEOUT = 0.2
+        try:
+            (status, body, _), _, _ = self.capture_request(
+                "GET", f"http://127.0.0.1:{self.origin.port}/echo"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(body, b"GET:")
+        finally:
+            egress_proxy.CONNECT_TIMEOUT = old_timeout
+            self.origin.server.header_delay = 0
 
     @staticmethod
     def read_until(sock, marker):
