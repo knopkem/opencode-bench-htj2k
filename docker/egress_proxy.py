@@ -311,6 +311,12 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
         upstream = http.client.HTTPConnection(host, port, timeout=CONNECT_TIMEOUT)
         response_started = False
         try:
+            upstream.connect()
+            if upstream.sock is not None:
+                # Header wait may include model prefill and the body can be a
+                # long-lived SSE stream; the client enforces its own request
+                # timeouts. Clear the connect timeout before reading either.
+                upstream.sock.settimeout(None)
             skip = HOP_BY_HOP_HEADERS | connection_header_tokens(self.headers)
             upstream.putrequest(
                 self.command,
@@ -346,10 +352,21 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
 
             if self.command != "HEAD":
                 while True:
-                    chunk = response.read(RELAY_BUFFER_SIZE)
+                    chunk = response.read1(RELAY_BUFFER_SIZE)
                     if not chunk:
                         break
                     self.wfile.write(chunk)
+        except http.client.IncompleteRead as exc:
+            # A chunked upstream (observed with vLLM SSE streams) can close
+            # without the terminating chunk. read(amt) raises IncompleteRead
+            # and the already-buffered tail lives in exc.partial; forward it
+            # instead of silently truncating the response (and losing the
+            # final finish_reason / [DONE] event).
+            if response_started and exc.partial:
+                try:
+                    self.wfile.write(exc.partial)
+                except (ConnectionError, OSError):
+                    pass
         except (OSError, http.client.HTTPException, ValueError):
             if not response_started:
                 try:
